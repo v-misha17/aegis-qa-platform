@@ -1,0 +1,41 @@
+profile: default
+
+sut:
+  host: "127.0.0.1"
+  port: 18080
+  startup_timeout_seconds: 15.0
+  health_endpoint: "/healthz"
+
+execution:
+  workers: "auto"
+  timeout_seconds: 60.0
+  browser: "chromium"
+  headless: true
+  log_level: "INFO"
+
+retry:
+  max_attempts: 3
+  base_delay_seconds: 0.25
+  max_delay_seconds: 2.0
+  jitter: true
+
+mobile:
+  mode: "w3c_harness"
+  platform: "android"
+  appium_server_url: "http://127.0.0.1:4723"
+  implicit_wait_seconds: 5.0
+  command_timeout_seconds: 30.0
+
+llm:
+  mode: "local"
+  model_name: "aegis-deterministic-judge-v1"
+  groundedness_threshold: 0.70
+  faithfulness_threshold: 0.75
+  relevancy_threshold: 0.70
+  langsmith_project: "aegis-qa-platform"
+
+reporting:
+  artifacts_dir: "artifacts"
+  allure_results_dir: "artifacts/allure-results"
+  html_report_path: "artifacts/report.html"
+  json_summary_path: "artifacts/summary.json"

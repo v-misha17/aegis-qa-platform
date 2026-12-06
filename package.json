@@ -1,0 +1,15 @@
+{
+  "name": "aegis-qa-platform",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Node.js toolchain dependencies for Newman API collections, promptfoo LLM evals, and axe-core accessibility audits",
+  "scripts": {
+    "test:api:newman": "newman run postman/aegis_api.collection.json -e postman/local.environment.json",
+    "test:evals:promptfoo": "promptfoo eval -c evals/promptfoo/promptfooconfig.yaml --output artifacts/promptfoo-results.json"
+  },
+  "devDependencies": {
+    "axe-core": "^4.10.2",
+    "newman": "^6.2.1",
+    "promptfoo": "^0.109.0"
+  }
+}

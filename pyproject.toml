@@ -1,0 +1,62 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "aegis-qa-platform"
+version = "1.0.0"
+description = "Multi-domain Test Automation & AI Quality Engineering framework (Web, API, Mobile, LLM Eval, AI Safety)"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "pydantic>=2.10,<3",
+    "pydantic-settings>=2.7,<3",
+    "pyyaml>=6.0.2",
+    "typer>=0.15",
+    "structlog>=25.1",
+    "fastapi>=0.115",
+    "uvicorn>=0.34",
+    "httpx>=0.28",
+    "openapi-core>=0.19",
+    "jsonschema>=4.23",
+    "pytest>=8.3",
+    "pytest-xdist>=3.6",
+    "pytest-html>=4.1",
+    "pytest-asyncio>=0.25",
+    "allure-pytest>=2.13",
+    "playwright>=1.50",
+    "Appium-Python-Client>=4.5",
+    "selenium>=4.28",
+    "deepeval>=2.4",
+    "ragas>=0.2.10",
+    "langsmith>=0.3",
+    "ruff>=0.9",
+    "jinja2>=3.1",
+]
+
+[project.scripts]
+aegis = "aegis_qa.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/aegis_qa"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "unit: Core framework unit tests",
+    "web: Playwright end-to-end, network, and accessibility tests",
+    "api: FastAPI OpenAPI contract and HTTP integration tests",
+    "mobile: Appium mobile automation tests (Android & iOS W3C)",
+    "llm_eval: DeepEval, Ragas, and LangSmith evaluation suites",
+    "ai_safety: Groundedness, hallucination, injection, and PII safety suites",
+    "live: Tests requiring external live APIs or physical/emulated devices",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "UP", "B"]

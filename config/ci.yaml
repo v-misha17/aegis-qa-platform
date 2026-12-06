@@ -1,0 +1,28 @@
+profile: ci
+
+sut:
+  host: "127.0.0.1"
+  port: 0
+  startup_timeout_seconds: 15.0
+
+execution:
+  workers: "auto"
+  headless: true
+  log_level: "INFO"
+
+retry:
+  max_attempts: 3
+  base_delay_seconds: 0.1
+  max_delay_seconds: 1.0
+  jitter: false
+
+mobile:
+  mode: "w3c_harness"
+  platform: "android"
+
+llm:
+  mode: "local"
+  model_name: "aegis-deterministic-judge-v1"
+  groundedness_threshold: 0.70
+  faithfulness_threshold: 0.75
+  relevancy_threshold: 0.70

@@ -1,0 +1,23 @@
+profile: live
+
+sut:
+  host: "127.0.0.1"
+  port: 18080
+  startup_timeout_seconds: 20.0
+
+execution:
+  workers: "1"
+  headless: false
+  log_level: "DEBUG"
+
+mobile:
+  mode: "appium"
+  platform: "android"
+  appium_server_url: "http://127.0.0.1:4723"
+
+llm:
+  mode: "live"
+  model_name: "gpt-4o-mini"
+  groundedness_threshold: 0.75
+  faithfulness_threshold: 0.80
+  relevancy_threshold: 0.75
