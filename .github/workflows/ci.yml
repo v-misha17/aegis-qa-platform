@@ -1,0 +1,288 @@
+name: Aegis QA Platform CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  AEGIS_PROFILE: ci
+  FORCE_COLOR: "1"
+  NO_PROXY: "127.0.0.1,localhost"
+  no_proxy: "127.0.0.1,localhost"
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-unit:
+    name: Lint & Core Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python & uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install Python dependencies
+        run: uv sync --frozen
+
+      - name: Run Ruff lint checks
+        run: uv run ruff check .
+
+      - name: Run unit test suite
+        run: |
+          mkdir -p artifacts
+          uv run pytest tests/unit -m unit -n auto \
+            --alluredir=artifacts/allure-results \
+            --junitxml=artifacts/junit-unit.xml
+
+      - name: Upload unit artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: job-artifacts-lint-and-unit
+          path: artifacts
+          if-no-files-found: warn
+
+  web-and-api:
+    name: Web (Playwright) & API (OpenAPI + Newman)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Set up Python & uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install Python dependencies
+        run: uv sync --frozen
+
+      - name: Install Node.js dependencies
+        run: npm ci
+
+      - name: Install Playwright Chromium & system dependencies
+        run: uv run playwright install chromium --with-deps
+
+      - name: Run Playwright Web & OpenAPI contract suites
+        run: |
+          mkdir -p artifacts
+          uv run pytest tests/web tests/api -n auto \
+            --alluredir=artifacts/allure-results \
+            --junitxml=artifacts/junit-web-api.xml
+
+      - name: Run Newman API collection against local SUT
+        run: |
+          uv run uvicorn sut.app:app --host 127.0.0.1 --port 18080 &
+          SUT_PID=$!
+          trap 'kill "${SUT_PID}" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:18080/healthz >/dev/null; then
+              break
+            fi
+            sleep 0.5
+          done
+          curl -sf http://127.0.0.1:18080/healthz >/dev/null
+          npx --no-install newman run postman/aegis_api.collection.json -e postman/local.environment.json
+
+      - name: Upload web & API artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: job-artifacts-web-and-api
+          path: artifacts
+          if-no-files-found: warn
+
+  mobile-appium-w3c:
+    name: Mobile Appium W3C (Android & iOS)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python & uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install Python dependencies
+        run: uv sync --frozen
+
+      - name: Run Appium mobile W3C suite
+        run: |
+          mkdir -p artifacts
+          uv run pytest tests/mobile -m mobile -n auto \
+            --alluredir=artifacts/allure-results \
+            --junitxml=artifacts/junit-mobile.xml
+
+      - name: Upload mobile artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: job-artifacts-mobile-appium-w3c
+          path: artifacts
+          if-no-files-found: warn
+
+  llm-eval-and-safety:
+    name: LLM Evals (DeepEval, Ragas, LangSmith, promptfoo) & AI Safety
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Set up Python & uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install Python dependencies
+        run: uv sync --frozen
+
+      - name: Install Node.js dependencies
+        run: npm ci
+
+      - name: Run LLM eval & AI safety suites
+        run: |
+          mkdir -p artifacts
+          uv run pytest tests/llm_eval tests/ai_safety -n auto \
+            --alluredir=artifacts/allure-results \
+            --junitxml=artifacts/junit-llm-safety.xml
+
+      - name: Run promptfoo red-team & RAG evaluation
+        env:
+          PROMPTFOO_DISABLE_TELEMETRY: "1"
+          PROMPTFOO_DISABLE_UPDATE: "1"
+          PROMPTFOO_PYTHON: .venv/bin/python
+        run: |
+          mkdir -p artifacts
+          npx --no-install promptfoo eval -c evals/promptfoo/promptfooconfig.yaml \
+            --output artifacts/promptfoo-results.json \
+            --no-cache --no-write
+
+      - name: Upload LLM eval & safety artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: job-artifacts-llm-eval-and-safety
+          path: artifacts
+          if-no-files-found: warn
+
+  publish-reports:
+    name: Unified Reporting Bundle
+    needs: [lint-and-unit, web-and-api, mobile-appium-w3c, llm-eval-and-safety]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python & uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install Python dependencies
+        run: uv sync --frozen
+
+      - name: Download artifacts from parallel jobs
+        uses: actions/download-artifact@v4
+        with:
+          pattern: job-artifacts-*
+          merge-multiple: true
+          path: artifacts
+
+      - name: Aggregate unified JSON & HTML reports
+        run: |
+          uv run python - <<'PY'
+          import html
+          from pathlib import Path
+          from aegis_qa.cli import _parse_junit_xml
+          from aegis_qa.engine.reporting import generate_json_summary
+
+          artifacts = Path("artifacts")
+          records = []
+          for junit_file in sorted(artifacts.glob("junit-*.xml")):
+              records.extend(_parse_junit_xml(junit_file))
+
+          total_duration = round(sum(r.duration_s for r in records), 4)
+          summary = generate_json_summary(
+              records=records,
+              output_path=artifacts / "summary.json",
+              profile="ci",
+              duration_s=total_duration,
+          )
+
+          rows_html = "\n".join(
+              f"<tr><td>{html.escape(r.nodeid)}</td>"
+              f"<td>{html.escape(r.outcome)}</td>"
+              f"<td>{r.duration_s:.3f}s</td>"
+              f"<td>{html.escape(r.error_message or '')}</td></tr>"
+              for r in summary.records
+          )
+          report_html = f"""<!doctype html>
+          <html lang="en">
+          <head>
+            <meta charset="utf-8" />
+            <title>Aegis QA Platform — CI Report</title>
+            <style>
+              body {{ font-family: system-ui, sans-serif; margin: 2rem; color: #111827; }}
+              table {{ border-collapse: collapse; width: 100%; margin-top: 1rem; }}
+              th, td {{ border: 1px solid #d1d5db; padding: 0.5rem; text-align: left; font-size: 0.9rem; }}
+              th {{ background: #f3f4f6; }}
+            </style>
+          </head>
+          <body>
+            <h1>Aegis QA Platform — Unified CI Execution Report</h1>
+            <p>Profile: <strong>{html.escape(summary.profile)}</strong> |
+               Total: <strong>{summary.total}</strong> |
+               Passed: <strong>{summary.passed}</strong> |
+               Failed: <strong>{summary.failed}</strong> |
+               Skipped: <strong>{summary.skipped}</strong> |
+               Pass Rate: <strong>{summary.pass_rate * 100:.1f}%</strong></p>
+            <table>
+              <thead><tr><th>Test</th><th>Outcome</th><th>Duration</th><th>Details</th></tr></thead>
+              <tbody>{rows_html}</tbody>
+            </table>
+          </body>
+          </html>
+          """
+          (artifacts / "report.html").write_text(report_html, encoding="utf-8")
+          PY
+          uv run aegis report --path artifacts/summary.json
+
+      - name: Upload unified Aegis QA reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: aegis-qa-reports
+          path: |
+            artifacts/allure-results
+            artifacts/report.html
+            artifacts/summary.json
+            artifacts/promptfoo-results.json
+            artifacts/langsmith_traces.json
+            artifacts/traces
+          if-no-files-found: warn
