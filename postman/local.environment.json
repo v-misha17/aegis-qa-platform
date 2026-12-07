@@ -1,0 +1,13 @@
+{
+  "id": "aegis-local-env",
+  "name": "Aegis Local / CI Environment",
+  "values": [
+    {
+      "key": "base_url",
+      "value": "http://127.0.0.1:18080",
+      "type": "default",
+      "enabled": true
+    }
+  ],
+  "_postman_variable_scope": "environment"
+}
