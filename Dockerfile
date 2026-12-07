@@ -3,6 +3,10 @@ FROM python:3.12-slim-bookworm
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     UV_LINK_MODE=copy \
+    PROMPTFOO_PYTHON=/app/.venv/bin/python \
+    PROMPTFOO_DISABLE_TELEMETRY=1 \
+    PROMPTFOO_DISABLE_UPDATE=1 \
+    NO_PROXY=127.0.0.1,localhost \
     PATH="/app/.venv/bin:/root/.local/bin:${PATH}"
 
 WORKDIR /app
@@ -24,7 +28,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Install Python dependencies with uv
 COPY pyproject.toml uv.lock .python-version ./
 COPY src/ ./src/
-RUN uv sync --frozen --no-dev || uv sync --frozen
+RUN uv sync --frozen
 
 # Install Node dependencies (promptfoo, newman, axe-core)
 COPY package.json package-lock.json ./

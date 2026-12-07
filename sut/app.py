@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
@@ -60,10 +60,14 @@ def create_app(engine: RagEngine | None = None) -> FastAPI:
         "/api/v1/feedback",
         response_model=FeedbackReceipt,
         status_code=201,
+        responses={404: {"description": "Unknown trace_id"}},
         tags=["Assistant"],
     )
     async def submit_feedback(payload: FeedbackRequest) -> FeedbackReceipt:
-        return rag_engine.record_feedback(payload)
+        try:
+            return rag_engine.record_feedback(payload)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Unknown trace_id") from exc
 
     @application.get("/api/v1/audit/traces", response_model=list[TraceRecord], tags=["Audit"])
     async def list_audit_traces() -> list[TraceRecord]:

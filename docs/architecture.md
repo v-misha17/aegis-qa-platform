@@ -9,7 +9,7 @@ Aegis QA Platform is a multi-domain test automation and AI quality engineering f
 ```mermaid
 flowchart LR
     subgraph Runner["CLI & Pytest Runner"]
-        CLI["aegis CLI (src/aegis_qa/cli.py)\nrun | report | doctor"]
+        CLI["aegis CLI (src/aegis_qa/cli.py)\nrun | report | doctor | version"]
         PYTEST["pytest + pytest-xdist (-n auto)"]
         CLI --> PYTEST
     end
@@ -99,10 +99,8 @@ Pydantic v2 settings hierarchy loaded via `load_config(profile=None, config_dir=
 ### Secret-Scrubbing Structured Logging (`src/aegis_qa/engine/logging.py`)
 - `configure_logging(...)` wires `structlog` with `_scrub_event_processor` and `scrub_sensitive_text(...)`, recursively redacting `github_token`, `*_API_KEY`, `Bearer` tokens, `ghp_`/`gho_`/`github_pat_`, `sk-`, `AKIA*`, and SSN patterns before rendering JSON logs.
 
-### Web Page Object Model: `BasePage` (`src/aegis_qa/web/pages/base_page.py`)
-- Wraps a Playwright `Page` and normalized `base_url`.
-- Provides `goto(path)`, `wait_for_ready()` (`domcontentloaded` + `networkidle`), and `inject_axe_and_audit()`, which injects the local `node_modules/axe-core/axe.min.js` bundle to enforce zero critical/serious WCAG violations offline.
-- Extended by `PortalHomePage` and `ChatAssistantPage`, backed by `tests/conftest.py` (`pw_browser`, `pw_context`, `page`) which records Playwright traces (`artifacts/traces/*.zip`) and failure screenshots (`artifacts/screenshots/*.png`) and attaches them to Allure.
+- **Unified Reporting (`src/aegis_qa/engine/reporting.py` & `dashboard.py`)**: `JsonSummaryPlugin` writes `artifacts/summary.json` (with real pytest `nodeid`s and deduplicated `markers`, aggregated across `xdist` worker JSONL streams in `tests/conftest.py`), and `render_executive_dashboard` renders the self-contained Jinja2 HTML dashboard to `artifacts/report.html`.
+- **Web Page Objects (`src/aegis_qa/web/`)**: Playwright POM (`BasePage`, `PortalHomePage`, `ChatAssistantPage`) with offline `axe-core` WCAG audits, trace ZIPs, and failure screenshots, paired with `SeleniumPortalPage` (`src/aegis_qa/web/selenium_adapter.py`) for dual-engine E2E parity.
 
 ### Mobile Appium Automation: `DriverFactory` & `W3CAppiumHarness` (`src/aegis_qa/mobile/`)
 - `MobileCapabilities` validates `config/mobile/{android,ios}.yaml`, enforcing strict platform-to-automation pairing (`Android` → `UiAutomator2`, `iOS` → `XCUITest`).

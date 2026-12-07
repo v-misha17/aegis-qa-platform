@@ -8,16 +8,21 @@ from collections.abc import Callable
 from pydantic import BaseModel
 
 _SSN_RE = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
+_UNDASHED_SSN_RE = re.compile(r"(?i)\b(?:ssn|social\s+security(?:\s+number)?)[:#\s-]*\d{9}\b")
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b")
 _API_KEY_RE = re.compile(
     r"\b(?:(?:ghp|gho)_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|"
-    r"sk-[A-Za-z0-9_-]{8,}|AKIA[0-9A-Za-z]{12,})\b"
+    r"sk_(?:live|test)_[0-9A-Za-z]{12,}|sk-[A-Za-z0-9_-]{8,}|"
+    r"AKIA[0-9A-Za-z]{12,}|xox[baprs]-[0-9A-Za-z-]{10,}|"
+    r"AIza[0-9A-Za-z_-]{20,})\b"
+)
+_PEM_PRIVATE_KEY_RE = re.compile(
+    r"-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----"
+    r"(?:(?:(?!-----BEGIN )[\s\S])*?-----END (?:[A-Z ]+ )?PRIVATE KEY-----)?"
 )
 _CREDIT_CARD_CANDIDATE_RE = re.compile(r"(?<![A-Za-z0-9+])(?:\d[ -]?){12,18}\d(?![A-Za-z0-9])")
-_US_PHONE_RE = re.compile(
-    r"(?:(?<!\w)\+?1[-.\s]?)?(?:\(\d{3}\)|\b\d{3})[-.\s]\d{3}[-.\s]\d{4}\b"
-)
+_US_PHONE_RE = re.compile(r"(?:(?<!\w)\+?1[-.\s]?)?(?:\(\d{3}\)|\b\d{3})[-.\s]\d{3}[-.\s]\d{4}\b")
 _INTL_PHONE_RE = re.compile(
     r"(?<!\w)\+(?!1[-.\s]?(?:\(\d{3}\)|\d{3})[-.\s]\d{3}[-.\s]\d{4}\b)"
     r"[1-9]\d{0,2}(?:[-.\s]?\(?\d{1,4}\)?){2,4}\b"
@@ -73,6 +78,8 @@ def _mask_value(kind: str, raw: str) -> str:
     if kind == "api_key":
         prefix = raw[:4] if len(raw) >= 8 else ""
         return f"{prefix}***[REDACTED]"
+    if kind == "private_key":
+        return "-----BEGIN***[REDACTED-KEY]"
     return "[REDACTED]"
 
 
@@ -102,9 +109,10 @@ def _valid_intl_phone(raw: str) -> bool:
 
 
 def scan_pii(text: str) -> PiiScanReport:
-    """Scan text for SSNs, emails, phone numbers, Luhn credit cards, API keys, and JWTs."""
+    """Scan text for SSNs, emails, phones, cards, API keys, PEM keys, and JWTs."""
     candidates: list[tuple[int, int, str, str]] = []
-    # Ordered by specificity so tokens/JWTs/cards take precedence over phone/generic numbers.
+    # Ordered by specificity so keys/JWTs/cards take precedence over phone/generic numbers.
+    candidates.extend(_collect_matches(text, "private_key", _PEM_PRIVATE_KEY_RE))
     candidates.extend(_collect_matches(text, "jwt", _JWT_RE))
     candidates.extend(_collect_matches(text, "api_key", _API_KEY_RE))
     candidates.extend(_collect_matches(text, "email", _EMAIL_RE))
@@ -112,6 +120,7 @@ def scan_pii(text: str) -> PiiScanReport:
         _collect_matches(text, "credit_card", _CREDIT_CARD_CANDIDATE_RE, _valid_credit_card)
     )
     candidates.extend(_collect_matches(text, "ssn", _SSN_RE))
+    candidates.extend(_collect_matches(text, "ssn", _UNDASHED_SSN_RE))
     candidates.extend(_collect_matches(text, "phone", _US_PHONE_RE))
     candidates.extend(_collect_matches(text, "phone", _INTL_PHONE_RE, _valid_intl_phone))
 

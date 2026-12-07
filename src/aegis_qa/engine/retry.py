@@ -88,6 +88,10 @@ class WaitEngine:
         message: str = "",
     ) -> T:
         """Poll `predicate` until it returns a non-None, non-False value or timeout expires."""
+        if timeout_s < 0:
+            raise ValueError("timeout_s must be non-negative.")
+        if poll_s <= 0:
+            raise ValueError("poll_s must be greater than 0.")
         deadline = time.monotonic() + timeout_s
         while True:
             result = predicate()

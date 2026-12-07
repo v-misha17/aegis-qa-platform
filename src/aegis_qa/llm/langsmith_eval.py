@@ -106,9 +106,7 @@ def _invoke_evaluator(
 ) -> tuple[dict[str, float], dict[str, str]]:
     sig = inspect.signature(evaluator)
     positional = [
-        p
-        for p in sig.parameters.values()
-        if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)
+        p for p in sig.parameters.values() if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)
     ]
     has_varargs = any(p.kind == p.VAR_POSITIONAL for p in sig.parameters.values())
 
@@ -144,11 +142,7 @@ def _compute_mean_scores(runs: list[TraceRunRecord]) -> dict[str, float]:
     for run in runs:
         for key, score in run.scores.items():
             buckets[key].append(float(score))
-    return {
-        key: round(sum(vals) / len(vals), 4)
-        for key, vals in sorted(buckets.items())
-        if vals
-    }
+    return {key: round(sum(vals) / len(vals), 4) for key, vals in sorted(buckets.items()) if vals}
 
 
 class LangSmithEvaluator:

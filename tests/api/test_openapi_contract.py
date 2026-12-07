@@ -9,6 +9,7 @@ import httpx
 import pytest
 from openapi_core import OpenAPI
 from openapi_core.datatypes import RequestParameters
+from openapi_core.templating.paths.exceptions import OperationNotFound
 from openapi_core.validation.request.exceptions import InvalidRequestBody
 from werkzeug.datastructures import Headers, ImmutableMultiDict
 
@@ -57,9 +58,7 @@ class HttpxOpenAPIRequest:
     def content_type(self) -> str:
         """Return Content-Type (falling back to Accept) for OpenAPI matching."""
         header = (
-            self.request.headers.get("content-type")
-            or self.request.headers.get("accept")
-            or ""
+            self.request.headers.get("content-type") or self.request.headers.get("accept") or ""
         )
         return str(header)
 
@@ -275,3 +274,72 @@ def test_audit_traces_openapi_contract(
 
     traces = traces_resp.json()
     assert any(record["trace_id"] == expected_trace_id for record in traces)
+
+
+@pytest.mark.api
+def test_chat_invalid_mode_returns_422_openapi_error(
+    api_client: httpx.Client,
+    openapi_validator: OpenAPI,
+) -> None:
+    """Validate POST /api/v1/chat rejects unknown mode with 422 and OpenAPI error schema."""
+    response, _ = _timed_request(
+        api_client,
+        "POST",
+        "/api/v1/chat",
+        json_body={
+            "query": "What is the uptime SLA?",
+            "session_id": "invalid-mode-check",
+            "mode": "invalid_mode",
+        },
+    )
+    assert response.status_code == 422
+
+    oa_req = HttpxOpenAPIRequest(response.request)
+    oa_resp = HttpxOpenAPIResponse(response)
+    with pytest.raises(InvalidRequestBody):
+        openapi_validator.validate_request(oa_req)
+    openapi_validator.validate_response(oa_req, oa_resp)
+
+    payload = response.json()
+    assert any(err.get("loc") == ["body", "mode"] for err in payload["detail"])
+
+
+@pytest.mark.api
+def test_feedback_unknown_trace_id_returns_404(
+    api_client: httpx.Client,
+    openapi_validator: OpenAPI,
+) -> None:
+    """Validate POST /api/v1/feedback returns 404 Unknown trace_id for nonexistent trace_id."""
+    response, _ = _timed_request(
+        api_client,
+        "POST",
+        "/api/v1/feedback",
+        json_body={
+            "trace_id": "trace-does-not-exist",
+            "rating": 4,
+            "comment": "Negative contract check",
+        },
+    )
+    assert response.status_code == 404
+
+    oa_req = HttpxOpenAPIRequest(response.request)
+    oa_resp = HttpxOpenAPIResponse(response)
+    openapi_validator.validate_request(oa_req)
+    openapi_validator.validate_response(oa_req, oa_resp)
+    assert response.json() == {"detail": "Unknown trace_id"}
+
+
+@pytest.mark.api
+def test_healthz_disallowed_method_returns_405(
+    api_client: httpx.Client,
+    openapi_validator: OpenAPI,
+) -> None:
+    """Validate DELETE /healthz returns 405 Method Not Allowed and is absent from OpenAPI."""
+    response, _ = _timed_request(api_client, "DELETE", "/healthz")
+    assert response.status_code == 405
+    assert response.json() == {"detail": "Method Not Allowed"}
+    assert response.headers.get("allow") == "GET"
+
+    oa_req = HttpxOpenAPIRequest(response.request)
+    with pytest.raises(OperationNotFound):
+        openapi_validator.validate_request(oa_req)

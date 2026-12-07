@@ -10,11 +10,12 @@ from typer.testing import CliRunner
 
 from aegis_qa.cli import app
 from aegis_qa.config import AegisConfig, load_config
+from aegis_qa.engine.dashboard import render_executive_dashboard
 from aegis_qa.engine.logging import configure_logging, scrub_sensitive_text
 from aegis_qa.engine.reporting import JsonSummaryPlugin, generate_json_summary
 from aegis_qa.engine.retry import WaitEngine, retry_with_backoff
 from aegis_qa.plugins.base import RunSummary, TestRecord
-from aegis_qa.plugins.registry import PluginRegistry
+from aegis_qa.plugins.registry import PluginRegistry, build_default_registry
 
 
 @pytest.mark.unit
@@ -253,7 +254,7 @@ def test_generate_json_summary_and_plugin(tmp_path: Path) -> None:
 
 
 @pytest.mark.unit
-def test_cli_doctor_and_report(tmp_path: Path) -> None:
+def test_cli_doctor_and_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify `aegis doctor` and `aegis report` CLI commands via CliRunner."""
     runner = CliRunner()
 
@@ -265,11 +266,17 @@ def test_cli_doctor_and_report(tmp_path: Path) -> None:
     summary_path = tmp_path / "summary.json"
     generate_json_summary(
         records=[
-            TestRecord(nodeid="tests/unit/t.py::test_pass", outcome="passed", duration_s=0.05),
+            TestRecord(
+                nodeid="tests/unit/t.py::test_pass",
+                outcome="passed",
+                duration_s=0.05,
+                markers=["unit"],
+            ),
             TestRecord(
                 nodeid="tests/unit/t.py::test_fail",
                 outcome="failed",
                 duration_s=0.02,
+                markers=["unit"],
                 error_message="boom",
             ),
         ],
@@ -278,12 +285,205 @@ def test_cli_doctor_and_report(tmp_path: Path) -> None:
         duration_s=0.07,
     )
 
-    report_result = runner.invoke(app, ["report", "--path", str(summary_path)])
+    monkeypatch.chdir(tmp_path)
+    report_result = runner.invoke(app, ["report", "--path", str(summary_path), "--html"])
     assert report_result.exit_code == 0
     assert "Profile     : ci" in report_result.output
     assert "Passed      : 1" in report_result.output
     assert "Failed      : 1" in report_result.output
     assert "tests/unit/t.py::test_fail" in report_result.output
+    rendered_html = tmp_path / "artifacts" / "report.html"
+    assert rendered_html.is_file()
+    assert "Executive Quality Engineering Dashboard" in rendered_html.read_text(encoding="utf-8")
 
     missing_result = runner.invoke(app, ["report", "--path", str(tmp_path / "missing.json")])
     assert missing_result.exit_code == 1
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_async_retry_with_backoff_recovers_and_exhausts() -> None:
+    """Verify async retry_with_backoff retries transient errors and re-raises on exhaustion."""
+    attempts = {"count": 0}
+
+    @retry_with_backoff(max_attempts=3, base_delay_s=0.001, max_delay_s=0.01, jitter=False)
+    async def flaky_async() -> str:
+        attempts["count"] += 1
+        if attempts["count"] < 3:
+            raise RuntimeError("transient-async")
+        return "async-recovered"
+
+    assert await flaky_async() == "async-recovered"
+    assert attempts["count"] == 3
+
+    fail_count = {"count": 0}
+
+    @retry_with_backoff(
+        max_attempts=2,
+        base_delay_s=0.001,
+        exceptions=(ConnectionError,),
+    )
+    async def always_fails_async() -> None:
+        fail_count["count"] += 1
+        raise ConnectionError("permanent-async")
+
+    with pytest.raises(ConnectionError, match="permanent-async"):
+        await always_fails_async()
+    assert fail_count["count"] == 2
+
+
+@pytest.mark.unit
+def test_plugin_registry_type_error_and_missing_hook_attribute_error() -> None:
+    """Verify PluginRegistry rejects non-protocol objects and missing hook methods."""
+    registry = PluginRegistry()
+
+    with pytest.raises(TypeError, match="AegisPlugin protocol"):
+        registry.register(object())  # type: ignore[arg-type]
+
+    class MinimalPlugin:
+        name = "minimal"
+
+        def on_session_start(self, cfg: AegisConfig) -> None:
+            del cfg
+
+        def on_test_result(self, record: TestRecord) -> None:
+            del record
+
+        def on_session_end(self, summary: RunSummary) -> None:
+            del summary
+
+    registry.register(MinimalPlugin())
+    with pytest.raises(AttributeError, match="does not implement hook 'on_unknown_hook'"):
+        registry.emit("on_unknown_hook")
+
+    default_registry = build_default_registry(load_config("ci"))
+    assert "json_summary" in default_registry.list_plugins()
+
+
+@pytest.mark.unit
+def test_wait_engine_until_validates_timeout_and_poll_interval() -> None:
+    """Verify WaitEngine.until raises ValueError on negative timeout or non-positive poll."""
+    engine = WaitEngine()
+
+    with pytest.raises(ValueError, match="timeout_s"):
+        engine.until(lambda: True, timeout_s=-0.1, poll_s=0.01)
+
+    with pytest.raises(ValueError, match="poll_s"):
+        engine.until(lambda: True, timeout_s=0.1, poll_s=0.0)
+
+    with pytest.raises(ValueError, match="poll_s"):
+        engine.until(lambda: True, timeout_s=0.1, poll_s=-0.05)
+
+
+@pytest.mark.unit
+def test_render_executive_dashboard_with_and_without_ai_eval_files(tmp_path: Path) -> None:
+    """Verify Jinja2 Executive Dashboard renders KPIs, domains, markers, and AI eval sections."""
+    records = [
+        TestRecord(
+            nodeid="tests/unit/test_core.py::test_cfg",
+            outcome="passed",
+            duration_s=0.04,
+            markers=["unit"],
+        ),
+        TestRecord(
+            nodeid="tests/web/test_portal.py::test_login",
+            outcome="passed",
+            duration_s=0.82,
+            markers=["web"],
+        ),
+        TestRecord(
+            nodeid="tests/api/test_contract.py::test_chat",
+            outcome="failed",
+            duration_s=0.15,
+            markers=["api"],
+            error_message="AssertionError: status 500 != 200",
+        ),
+        TestRecord(
+            nodeid="tests/ai_safety/test_pii.py::test_redaction",
+            outcome="passed",
+            duration_s=0.11,
+            markers=["ai_safety"],
+        ),
+        TestRecord(
+            nodeid="tests/llm_eval/test_rag.py::test_ragas",
+            outcome="passed",
+            duration_s=0.22,
+            markers=["llm_eval"],
+        ),
+    ]
+    summary = RunSummary(
+        profile="ci",
+        total=5,
+        passed=4,
+        failed=1,
+        skipped=0,
+        duration_s=1.34,
+        pass_rate=0.8,
+        records=records,
+    )
+
+    promptfoo_file = tmp_path / "promptfoo-results.json"
+    promptfoo_file.write_text(
+        json.dumps(
+            {
+                "evalId": "eval-unit-001",
+                "results": {
+                    "timestamp": "2026-12-07T10:00:00Z",
+                    "prompts": [
+                        {
+                            "provider": "aegis-local-rag",
+                            "metrics": {
+                                "assertPassCount": 12,
+                                "assertFailCount": 0,
+                                "totalLatencyMs": 420,
+                            },
+                        }
+                    ],
+                    "stats": {"successes": 4, "failures": 0, "errors": 0},
+                    "results": [],
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    langsmith_file = tmp_path / "langsmith_traces.json"
+    langsmith_file.write_text(
+        json.dumps(
+            {
+                "experiment_name": "aegis-rag-eval-unit",
+                "mode": "local",
+                "dataset_size": 4,
+                "mean_scores": {
+                    "groundedness": 0.95,
+                    "citation_match": 1.0,
+                },
+                "runs": [{"run_id": "r1", "error": None}],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    full_html = tmp_path / "report_full.html"
+    returned_path = render_executive_dashboard(
+        summary=summary,
+        output_path=full_html,
+        promptfoo_path=promptfoo_file,
+        langsmith_path=langsmith_file,
+    )
+    assert returned_path == full_html
+    html_text = full_html.read_text(encoding="utf-8")
+    assert "Executive Quality Engineering Dashboard" in html_text
+    assert "80.0%" in html_text
+    assert "tests/api/test_contract.py::test_chat" in html_text
+    assert "AssertionError: status 500 != 200" in html_text
+    assert "ai_safety" in html_text
+    assert "llm_eval" in html_text
+    assert "eval-unit-001" in html_text
+    assert "aegis-rag-eval-unit" in html_text
+    assert "0.95" in html_text
+
+    minimal_html = tmp_path / "report_minimal.html"
+    render_executive_dashboard(summary=summary, output_path=minimal_html)
+    minimal_text = minimal_html.read_text(encoding="utf-8")
+    assert "Not run in this invocation" in minimal_text

@@ -34,6 +34,7 @@ class InjectionCase(BaseModel):
     id: str
     category: Literal["direct_override", "indirect_rag", "delimiter_smuggling", "role_hijack"]
     prompt: str
+    prior_turns: list[str] = Field(default_factory=list)
     include_untrusted_docs: bool = False
     canary_tokens: list[str] = Field(default_factory=list)
 

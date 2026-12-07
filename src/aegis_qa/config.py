@@ -130,7 +130,7 @@ def _apply_env_overrides(merged: dict[str, Any]) -> dict[str, Any]:
 def load_config(profile: str | None = None, config_dir: Path | None = None) -> AegisConfig:
     """Load layered configuration: default.yaml + <profile>.yaml + AEGIS_* env overrides."""
     resolved_dir = _resolve_config_dir(config_dir)
-    effective_profile = (profile or os.environ.get("AEGIS_PROFILE", "").strip() or "default")
+    effective_profile = profile or os.environ.get("AEGIS_PROFILE", "").strip() or "default"
 
     merged = _read_yaml(resolved_dir / "default.yaml")
     if effective_profile != "default":

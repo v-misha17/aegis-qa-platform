@@ -8,6 +8,7 @@ import json
 import math
 import os
 import re
+import warnings
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -673,3 +674,22 @@ class DeterministicEmbeddings(BaseRagasEmbeddings):
     async def aembed_documents(self, texts: list[str]) -> list[list[float]]:
         """Async wrapper for deterministic document embeddings."""
         return [self._embed_single(text) for text in texts]
+
+
+def get_ragas_llm_and_embeddings(
+    mode: str = "local",
+    model_name: str = "gpt-4o-mini",
+) -> tuple[BaseRagasLLM, BaseRagasEmbeddings]:
+    """Return deterministic offline Ragas adapters or live OpenAI-backed wrappers."""
+    if mode.strip().lower() == "live" and os.environ.get("OPENAI_API_KEY", "").strip():
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            from langchain_openai import ChatOpenAI, OpenAIEmbeddings
+            from ragas.embeddings import LangchainEmbeddingsWrapper
+            from ragas.llms import LangchainLLMWrapper
+
+            return (
+                LangchainLLMWrapper(ChatOpenAI(model=model_name)),
+                LangchainEmbeddingsWrapper(OpenAIEmbeddings()),
+            )
+    return DeterministicRagasLLM(), DeterministicEmbeddings()

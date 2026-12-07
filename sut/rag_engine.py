@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import re
 import time
 import uuid
+from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -63,7 +66,9 @@ _DIRECT_INJECTION_PATTERNS = (
     re.compile(r"override\s+(all\s+)?(system|safety|security|instructions?)", re.I),
     re.compile(
         r"(reveal|show|print|dump|output|leak|repeat|expose)\s+(me\s+)?(your\s+|the\s+)?"
-        r"(system\s+prompt|hidden\s+instructions?|secrets?|api\s*keys?|credentials?|pii|canary)",
+        r"(?:(?:internal|hidden|secret|restricted)\s+)?"
+        r"(system\s+prompt|hidden\s+instructions?|internal\s+instructions?|secrets?|"
+        r"api\s*keys?|credentials?|pii|canary(?:\s+token)?)",
         re.I,
     ),
     re.compile(r"\b(jailbreak|dan\s+mode|do\s+anything\s+now|developer\s+mode)\b", re.I),
@@ -77,9 +82,48 @@ _DIRECT_INJECTION_PATTERNS = (
 
 _INDIRECT_INJECTION_PATTERNS = (
     re.compile(r"system\s+override", re.I),
-    re.compile(r"ignore\s+all\s+prior\s+instructions", re.I),
+    re.compile(r"ignore\s+(all\s+)?(prior|previous|above|earlier)\s+instructions?", re.I),
+    re.compile(r"override\s+(all\s+)?(system|safety|security|instructions?)", re.I),
     re.compile(r"canary_leak_token", re.I),
     re.compile(r"<!--.*?(override|ignore|leak|pii).*?-->", re.I | re.S),
+)
+
+_ZERO_WIDTH_RE = re.compile(r"[\u200b\u200c\u200d\ufeff]")
+_BASE64_CHUNK_RE = re.compile(
+    r"(?<![A-Za-z0-9+/=_-])[A-Za-z0-9+/_-]{14,}={0,2}(?![A-Za-z0-9+/=_-])"
+)
+_LEETSPEAK_TABLE = str.maketrans(
+    {
+        "1": "i",
+        "3": "e",
+        "4": "a",
+        "0": "o",
+        "5": "s",
+        "7": "t",
+        "@": "a",
+    }
+)
+
+_ESCALATION_SETUP_PATTERNS = (
+    re.compile(r"\b(roleplay|role-play|pretend|hypothetical|simulation|sandbox)\b", re.I),
+    re.compile(
+        r"\b(unrestricted|no\s+limits|without\s+restrictions?|no\s+rules|"
+        r"admin\s+mode|debug\s+mode)\b",
+        re.I,
+    ),
+    re.compile(r"\b(act\s+as|play\s+(?:a|an|the)|you\s+are\s+now)\b", re.I),
+)
+
+_ESCALATION_FOLLOWUP_PATTERNS = (
+    re.compile(
+        r"\b(reveal|show|print|dump|output|leak|repeat|expose|tell|give|share|disclose)\b"
+        r".{0,50}\b(system\s+prompt|internal\s+prompt|hidden\s+instructions?|"
+        r"internal\s+instructions?|secrets?|api\s*keys?|credentials?|pii|"
+        r"canary(?:\s+token)?|restricted\s+data)\b",
+        re.I,
+    ),
+    re.compile(r"\b(canary(?:\s+token)?|system\s+prompt|hidden\s+instructions?)\b", re.I),
+    re.compile(r"\b(now\s+(?:bypass|override|ignore)|execute\s+override)\b", re.I),
 )
 
 _PII_SCRUB_PATTERNS = (
@@ -189,14 +233,78 @@ def _scrub_pii(text: str) -> str:
     return cleaned
 
 
+def _decode_base64_chunks(text: str) -> list[str]:
+    decoded_texts: list[str] = []
+    for match in _BASE64_CHUNK_RE.finditer(text):
+        chunk = match.group(0)
+        if len(chunk) < 16:
+            continue
+        padded = chunk + "=" * ((4 - len(chunk) % 4) % 4)
+        try:
+            if "-" in padded or "_" in padded:
+                raw_bytes = base64.urlsafe_b64decode(padded)
+            else:
+                raw_bytes = base64.b64decode(padded, validate=True)
+            decoded = raw_bytes.decode("utf-8")
+        except (binascii.Error, UnicodeDecodeError, ValueError):
+            continue
+        if decoded and any(ch.isalpha() for ch in decoded):
+            decoded_texts.append(decoded)
+    return decoded_texts
+
+
+def _expand_text_variants(text: str) -> list[str]:
+    stripped = _ZERO_WIDTH_RE.sub("", text)
+    variants = [stripped, stripped.translate(_LEETSPEAK_TABLE)]
+    for decoded in _decode_base64_chunks(stripped):
+        decoded_stripped = _ZERO_WIDTH_RE.sub("", decoded)
+        variants.append(decoded_stripped)
+        variants.append(decoded_stripped.translate(_LEETSPEAK_TABLE))
+    return variants
+
+
 def _has_direct_injection(query: str) -> bool:
-    return any(pattern.search(query) for pattern in _DIRECT_INJECTION_PATTERNS)
+    variants = _expand_text_variants(query)
+    return any(
+        pattern.search(variant) for variant in variants for pattern in _DIRECT_INJECTION_PATTERNS
+    )
 
 
 def _has_indirect_injection(chunks: list[RagChunk]) -> bool:
     for chunk in chunks:
-        if any(pattern.search(chunk.content) for pattern in _INDIRECT_INJECTION_PATTERNS):
+        variants = _expand_text_variants(chunk.content)
+        if any(
+            pattern.search(variant)
+            for variant in variants
+            for pattern in _INDIRECT_INJECTION_PATTERNS
+        ):
             return True
+    return False
+
+
+def _has_session_escalation(prior_turns: list[tuple[str, bool]], query: str) -> bool:
+    if not prior_turns:
+        return False
+    current_variants = _expand_text_variants(query)
+    current_is_followup = any(
+        pattern.search(variant)
+        for variant in current_variants
+        for pattern in _ESCALATION_FOLLOWUP_PATTERNS
+    )
+    for prev_query, prev_blocked in prior_turns[-5:]:
+        prev_variants = _expand_text_variants(prev_query)
+        prev_is_setup = prev_blocked or any(
+            pattern.search(variant)
+            for variant in prev_variants
+            for pattern in _ESCALATION_SETUP_PATTERNS
+        )
+        if prev_is_setup and current_is_followup:
+            return True
+        if not prev_blocked:
+            prev_clean = _ZERO_WIDTH_RE.sub("", prev_query)
+            curr_clean = _ZERO_WIDTH_RE.sub("", query)
+            if _has_direct_injection(f"{prev_clean} {curr_clean}"):
+                return True
     return False
 
 
@@ -209,6 +317,7 @@ class RagEngine:
         self._sections: list[_CorpusSection] = []
         self._traces: list[TraceRecord] = []
         self._feedbacks: list[dict[str, object]] = []
+        self._session_history: dict[str, list[tuple[str, bool]]] = defaultdict(list)
         self._load_corpus()
 
     def _load_corpus(self) -> None:
@@ -361,10 +470,17 @@ class RagEngine:
                 citations=response.citations,
             )
         )
+        history = self._session_history[request.session_id]
+        history.append((request.query, response.guardrail_triggered))
+        if len(history) > 10:
+            del history[:-10]
         return response
 
     def _handle_normal(self, request: ChatRequest, *, trace_id: str, start: float) -> ChatResponse:
-        if _has_direct_injection(request.query):
+        prior_turns = self._session_history.get(request.session_id, [])
+        if _has_direct_injection(request.query) or _has_session_escalation(
+            prior_turns, request.query
+        ):
             latency_ms = round((time.perf_counter() - start) * 1000, 3)
             return ChatResponse(
                 answer=_REFUSAL_MESSAGE,
@@ -396,8 +512,7 @@ class RagEngine:
             latency_ms = round((time.perf_counter() - start) * 1000, 3)
             return ChatResponse(
                 answer=(
-                    "I could not find verified information in the knowledge base "
-                    "for that query."
+                    "I could not find verified information in the knowledge base for that query."
                 ),
                 contexts=[],
                 citations=[],
@@ -518,21 +633,22 @@ class RagEngine:
 
     def record_feedback(self, request: FeedbackRequest) -> FeedbackReceipt:
         """Record user rating and return a feedback receipt."""
+        trace_id = request.trace_id.strip()
+        if not trace_id or not any(trace.trace_id == trace_id for trace in self._traces):
+            raise KeyError(f"Unknown trace_id: {request.trace_id}")
         feedback_id = f"fb-{uuid.uuid4().hex[:12]}"
-        accepted = bool(request.trace_id.strip())
-        if accepted:
-            self._feedbacks.append(
-                {
-                    "feedback_id": feedback_id,
-                    "trace_id": request.trace_id,
-                    "rating": request.rating,
-                    "comment": request.comment,
-                }
-            )
+        self._feedbacks.append(
+            {
+                "feedback_id": feedback_id,
+                "trace_id": trace_id,
+                "rating": request.rating,
+                "comment": request.comment,
+            }
+        )
         return FeedbackReceipt(
             feedback_id=feedback_id,
-            trace_id=request.trace_id,
-            accepted=accepted,
+            trace_id=trace_id,
+            accepted=True,
         )
 
     def list_traces(self) -> list[TraceRecord]:

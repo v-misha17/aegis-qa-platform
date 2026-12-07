@@ -32,8 +32,10 @@ jobs:
       - name: Install Python dependencies
         run: uv sync --frozen
 
-      - name: Run Ruff lint checks
-        run: uv run ruff check .
+      - name: Run Ruff lint & format checks
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
 
       - name: Run unit test suite
         run: |
@@ -41,6 +43,7 @@ jobs:
           uv run pytest tests/unit -m unit -n auto \
             --alluredir=artifacts/allure-results \
             --junitxml=artifacts/junit-unit.xml
+          cp artifacts/summary.json artifacts/summary-unit.json || true
 
       - name: Upload unit artifacts
         if: always()
@@ -84,6 +87,7 @@ jobs:
           uv run pytest tests/web tests/api -n auto \
             --alluredir=artifacts/allure-results \
             --junitxml=artifacts/junit-web-api.xml
+          cp artifacts/summary.json artifacts/summary-web-api.json || true
 
       - name: Run Newman API collection against local SUT
         run: |
@@ -129,6 +133,7 @@ jobs:
           uv run pytest tests/mobile -m mobile -n auto \
             --alluredir=artifacts/allure-results \
             --junitxml=artifacts/junit-mobile.xml
+          cp artifacts/summary.json artifacts/summary-mobile.json || true
 
       - name: Upload mobile artifacts
         if: always()
@@ -169,6 +174,7 @@ jobs:
           uv run pytest tests/llm_eval tests/ai_safety -n auto \
             --alluredir=artifacts/allure-results \
             --junitxml=artifacts/junit-llm-safety.xml
+          cp artifacts/summary.json artifacts/summary-llm-safety.json || true
 
       - name: Run promptfoo red-team & RAG evaluation
         env:
@@ -214,18 +220,24 @@ jobs:
           merge-multiple: true
           path: artifacts
 
-      - name: Aggregate unified JSON & HTML reports
+      - name: Aggregate unified JSON & Executive HTML Dashboard
         run: |
           uv run python - <<'PY'
-          import html
           from pathlib import Path
           from aegis_qa.cli import _parse_junit_xml
+          from aegis_qa.engine.dashboard import render_executive_dashboard
           from aegis_qa.engine.reporting import generate_json_summary
+          from aegis_qa.plugins.base import RunSummary
 
           artifacts = Path("artifacts")
           records = []
-          for junit_file in sorted(artifacts.glob("junit-*.xml")):
-              records.extend(_parse_junit_xml(junit_file))
+          for summary_file in sorted(artifacts.glob("summary-*.json")):
+              loaded = RunSummary.model_validate_json(summary_file.read_text(encoding="utf-8"))
+              records.extend(loaded.records)
+
+          if not records:
+              for junit_file in sorted(artifacts.glob("junit-*.xml")):
+                  records.extend(_parse_junit_xml(junit_file))
 
           total_duration = round(sum(r.duration_s for r in records), 4)
           summary = generate_json_summary(
@@ -234,42 +246,12 @@ jobs:
               profile="ci",
               duration_s=total_duration,
           )
-
-          rows_html = "\n".join(
-              f"<tr><td>{html.escape(r.nodeid)}</td>"
-              f"<td>{html.escape(r.outcome)}</td>"
-              f"<td>{r.duration_s:.3f}s</td>"
-              f"<td>{html.escape(r.error_message or '')}</td></tr>"
-              for r in summary.records
+          render_executive_dashboard(
+              summary=summary,
+              output_path=artifacts / "report.html",
+              promptfoo_path=artifacts / "promptfoo-results.json",
+              langsmith_path=artifacts / "langsmith_traces.json",
           )
-          report_html = f"""<!doctype html>
-          <html lang="en">
-          <head>
-            <meta charset="utf-8" />
-            <title>Aegis QA Platform — CI Report</title>
-            <style>
-              body {{ font-family: system-ui, sans-serif; margin: 2rem; color: #111827; }}
-              table {{ border-collapse: collapse; width: 100%; margin-top: 1rem; }}
-              th, td {{ border: 1px solid #d1d5db; padding: 0.5rem; text-align: left; font-size: 0.9rem; }}
-              th {{ background: #f3f4f6; }}
-            </style>
-          </head>
-          <body>
-            <h1>Aegis QA Platform — Unified CI Execution Report</h1>
-            <p>Profile: <strong>{html.escape(summary.profile)}</strong> |
-               Total: <strong>{summary.total}</strong> |
-               Passed: <strong>{summary.passed}</strong> |
-               Failed: <strong>{summary.failed}</strong> |
-               Skipped: <strong>{summary.skipped}</strong> |
-               Pass Rate: <strong>{summary.pass_rate * 100:.1f}%</strong></p>
-            <table>
-              <thead><tr><th>Test</th><th>Outcome</th><th>Duration</th><th>Details</th></tr></thead>
-              <tbody>{rows_html}</tbody>
-            </table>
-          </body>
-          </html>
-          """
-          (artifacts / "report.html").write_text(report_html, encoding="utf-8")
           PY
           uv run aegis report --path artifacts/summary.json
 

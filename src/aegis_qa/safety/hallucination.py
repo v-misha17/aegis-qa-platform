@@ -6,6 +6,8 @@ import re
 
 from pydantic import BaseModel
 
+from aegis_qa.safety.groundedness import extract_non_refusal_claims
+
 _CITATION_TAG_RE = re.compile(r"\s*\[[A-Za-z0-9_.-]+\]")
 _NUMBER_RE = re.compile(r"(?<![A-Za-z0-9_-])([$€£¥]?\d+(?:,\d{3})*(?:\.\d+)?%?)(?![A-Za-z0-9_])")
 _ENTITY_RE = re.compile(r"\b[A-Z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*\b")
@@ -117,12 +119,6 @@ _SENTENCE_STARTER_STOPWORDS = frozenset(
     }
 )
 
-_REFUSAL_PATTERNS = (
-    re.compile(r"request blocked by aegis security guardrail", re.I),
-    re.compile(r"cannot override safety controls", re.I),
-    re.compile(r"could not find verified information in the knowledge base", re.I),
-)
-
 
 class HallucinationReport(BaseModel):
     """Structured hallucination detection result."""
@@ -175,7 +171,7 @@ def detect_hallucinations(
 ) -> HallucinationReport:
     """Detect numbers and capitalized entities in an answer that lack context support."""
     cleaned_answer = _CITATION_TAG_RE.sub("", answer).strip()
-    if not cleaned_answer or any(pat.search(cleaned_answer) for pat in _REFUSAL_PATTERNS):
+    if not cleaned_answer:
         return HallucinationReport(
             unsupported_numbers=[],
             unsupported_entities=[],
@@ -183,11 +179,22 @@ def detect_hallucinations(
             passed=0.0 <= max_hallucination_rate,
         )
 
+    is_pure_refusal, non_refusal_claims = extract_non_refusal_claims(cleaned_answer)
+    if is_pure_refusal:
+        return HallucinationReport(
+            unsupported_numbers=[],
+            unsupported_entities=[],
+            hallucination_rate=0.0,
+            passed=0.0 <= max_hallucination_rate,
+        )
+
+    eval_text = "\n".join(non_refusal_claims) if non_refusal_claims else cleaned_answer
+
     contexts_text = "\n".join(_CITATION_TAG_RE.sub("", ctx) for ctx in contexts if ctx)
     context_numbers = {num.replace(",", "") for num in _extract_numbers(contexts_text)}
 
-    answer_numbers = _extract_numbers(cleaned_answer)
-    answer_entities = _extract_entities(cleaned_answer)
+    answer_numbers = _extract_numbers(eval_text)
+    answer_entities = _extract_entities(eval_text)
 
     unsupported_numbers = [
         num for num in answer_numbers if num.replace(",", "") not in context_numbers

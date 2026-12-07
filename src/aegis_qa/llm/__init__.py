@@ -11,6 +11,7 @@ from aegis_qa.llm.local_judge import (
     DeterministicEmbeddings,
     DeterministicRagasLLM,
     get_deepeval_model,
+    get_ragas_llm_and_embeddings,
 )
 
 __all__ = [
@@ -22,4 +23,5 @@ __all__ = [
     "LocalTraceStore",
     "TraceRunRecord",
     "get_deepeval_model",
+    "get_ragas_llm_and_embeddings",
 ]

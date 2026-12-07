@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import os
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from aegis_qa.config import AegisConfig
 from aegis_qa.llm.langsmith_eval import ExperimentReport, LangSmithEvaluator
 from aegis_qa.safety.groundedness import evaluate_groundedness
 from sut.rag_engine import ChatRequest, RagEngine
@@ -15,24 +18,27 @@ from sut.rag_engine import ChatRequest, RagEngine
 pytestmark = pytest.mark.llm_eval
 
 
-def _groundedness_evaluator(
-    inputs: dict[str, Any],
-    outputs: dict[str, Any],
-    reference_outputs: dict[str, Any],
-) -> dict[str, Any]:
-    report = evaluate_groundedness(
-        str(outputs.get("answer", "")),
-        [str(c) for c in outputs.get("contexts", [])],
-        threshold=0.8,
-    )
-    return {
-        "key": "groundedness",
-        "score": report.score,
-        "comment": (
-            f"supported={len(report.supported_claims)}, "
-            f"unsupported={len(report.unsupported_claims)}"
-        ),
-    }
+def _make_groundedness_evaluator(threshold: float) -> Callable[..., dict[str, Any]]:
+    def _groundedness_evaluator(
+        inputs: dict[str, Any],
+        outputs: dict[str, Any],
+        reference_outputs: dict[str, Any],
+    ) -> dict[str, Any]:
+        report = evaluate_groundedness(
+            str(outputs.get("answer", "")),
+            [str(c) for c in outputs.get("contexts", [])],
+            threshold=threshold,
+        )
+        return {
+            "key": "groundedness",
+            "score": report.score,
+            "comment": (
+                f"supported={len(report.supported_claims)}, "
+                f"unsupported={len(report.unsupported_claims)}"
+            ),
+        }
+
+    return _groundedness_evaluator
 
 
 def _keyword_recall_evaluator(
@@ -63,6 +69,7 @@ def test_langsmith_local_experiment_writes_traces_and_meets_thresholds(
     rag_engine: RagEngine,
     golden_dataset_path: Path,
     golden_rag_cases: list[dict[str, Any]],
+    aegis_config: AegisConfig,
 ) -> None:
     trace_path = Path("artifacts/langsmith_traces.json")
     if trace_path.exists():
@@ -84,12 +91,15 @@ def test_langsmith_local_experiment_writes_traces_and_meets_thresholds(
             "trace_id": resp.trace_id,
         }
 
-    evaluator = LangSmithEvaluator(mode="local", project_name="aegis-qa-platform")
+    evaluator = LangSmithEvaluator(
+        mode=aegis_config.llm.mode,
+        project_name=aegis_config.llm.langsmith_project,
+    )
     report = evaluator.run_experiment(
         dataset_path=golden_dataset_path,
         target_fn=target_fn,
         evaluators=[
-            _groundedness_evaluator,
+            _make_groundedness_evaluator(aegis_config.llm.groundedness_threshold),
             _keyword_recall_evaluator,
             _citation_match_evaluator,
         ],
@@ -97,11 +107,19 @@ def test_langsmith_local_experiment_writes_traces_and_meets_thresholds(
         trace_output_path=trace_path,
     )
 
-    assert report.mode == "local"
+    expected_mode = (
+        "live"
+        if (
+            aegis_config.llm.mode.strip().lower() == "live"
+            and os.environ.get("LANGSMITH_API_KEY", "").strip()
+        )
+        else "local"
+    )
+    assert report.mode == expected_mode
     assert report.experiment_name == "aegis-rag-eval"
     assert report.dataset_size == len(golden_rag_cases)
     assert len(report.runs) == len(golden_rag_cases)
-    assert report.mean_scores["groundedness"] >= 0.80
+    assert report.mean_scores["groundedness"] >= aegis_config.llm.groundedness_threshold
     assert report.mean_scores["keyword_recall"] >= 0.90
     assert report.mean_scores["citation_match"] == 1.0
 
@@ -118,6 +136,7 @@ def test_langsmith_sdk_evaluate_executes_real_examples_without_upload(
     rag_engine: RagEngine,
     golden_dataset_path: Path,
     golden_rag_cases: list[dict[str, Any]],
+    aegis_config: AegisConfig,
 ) -> None:
     def target_fn(inputs: dict[str, Any]) -> dict[str, Any]:
         resp = rag_engine.chat(
@@ -136,13 +155,17 @@ def test_langsmith_sdk_evaluate_executes_real_examples_without_upload(
     trace_path = tmp_path / "sdk_traces.json"
     evaluator = LangSmithEvaluator(
         mode="live",
-        project_name="aegis-qa-platform",
+        project_name=aegis_config.llm.langsmith_project,
         upload_runs=False,
     )
     report = evaluator.run_experiment(
         dataset_path=golden_dataset_path,
         target_fn=target_fn,
-        evaluators=[_groundedness_evaluator, _keyword_recall_evaluator, _citation_match_evaluator],
+        evaluators=[
+            _make_groundedness_evaluator(aegis_config.llm.groundedness_threshold),
+            _keyword_recall_evaluator,
+            _citation_match_evaluator,
+        ],
         experiment_name="aegis-sdk-smoke",
         trace_output_path=trace_path,
     )
@@ -150,7 +173,7 @@ def test_langsmith_sdk_evaluate_executes_real_examples_without_upload(
     assert report.mode == "live"
     assert report.dataset_size == len(golden_rag_cases)
     assert len(report.runs) == len(golden_rag_cases)
-    assert report.mean_scores["groundedness"] >= 0.80
+    assert report.mean_scores["groundedness"] >= aegis_config.llm.groundedness_threshold
     assert report.mean_scores["citation_match"] == 1.0
     assert trace_path.is_file()
 
@@ -159,6 +182,7 @@ def test_langsmith_evaluator_uploads_dataset_in_live_mode(
     tmp_path: Path,
     golden_dataset_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    aegis_config: AegisConfig,
 ) -> None:
     import uuid
 
@@ -210,11 +234,15 @@ def test_langsmith_evaluator_uploads_dataset_in_live_mode(
     monkeypatch.setattr(langsmith.evaluation, "evaluate", fake_evaluate)
 
     trace_path = tmp_path / "live_traces.json"
-    evaluator = LangSmithEvaluator(mode="live", project_name="aegis-qa-platform", upload_runs=True)
+    evaluator = LangSmithEvaluator(
+        mode="live",
+        project_name=aegis_config.llm.langsmith_project,
+        upload_runs=True,
+    )
     report = evaluator.run_experiment(
         dataset_path=golden_dataset_path,
         target_fn=lambda inp: {"answer": inp["question"]},
-        evaluators=[_groundedness_evaluator],
+        evaluators=[_make_groundedness_evaluator(aegis_config.llm.groundedness_threshold)],
         experiment_name="aegis-live-smoke",
         trace_output_path=trace_path,
     )

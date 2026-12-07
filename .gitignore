@@ -25,6 +25,7 @@ playwright-report/
 test-results/
 .deepeval/
 .promptfoo/
+promptfoo-errors.log
 *.html
 !sut/templates/*.html
 

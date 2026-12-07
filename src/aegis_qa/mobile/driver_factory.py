@@ -104,6 +104,8 @@ class DriverFactory:
         platform: PlatformSlug,
         server_url: str | None = None,
         config_dir: Path | None = None,
+        implicit_wait_seconds: float | None = None,
+        command_timeout_seconds: float | None = None,
     ) -> webdriver.Remote:
         """Create a live `appium.webdriver.Remote` session against `server_url` or config URL."""
         caps = load_mobile_capabilities(platform, config_dir=config_dir)
@@ -116,9 +118,18 @@ class DriverFactory:
             client_config = AppiumClientConfig(
                 remote_server_addr=effective_url,
                 proxy=Proxy({"proxyType": ProxyType.DIRECT}),
+                timeout=command_timeout_seconds,
             )
-        return webdriver.Remote(
+        elif command_timeout_seconds is not None:
+            client_config = AppiumClientConfig(
+                remote_server_addr=effective_url,
+                timeout=command_timeout_seconds,
+            )
+        driver = webdriver.Remote(
             command_executor=effective_url,
             options=options,
             client_config=client_config,
         )
+        if implicit_wait_seconds is not None:
+            driver.implicitly_wait(implicit_wait_seconds)
+        return driver

@@ -5,7 +5,14 @@ from __future__ import annotations
 from pathlib import Path
 
 from aegis_qa.config import AegisConfig
+from aegis_qa.engine.dashboard import render_executive_dashboard
 from aegis_qa.plugins.base import RunSummary, TestRecord
+
+__all__ = [
+    "JsonSummaryPlugin",
+    "generate_json_summary",
+    "render_executive_dashboard",
+]
 
 
 def _write_summary(summary: RunSummary, output_path: Path) -> RunSummary:

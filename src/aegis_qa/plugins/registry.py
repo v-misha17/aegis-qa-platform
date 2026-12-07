@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
+from aegis_qa.config import AegisConfig
 from aegis_qa.plugins.base import AegisPlugin
 
 
@@ -32,7 +34,14 @@ class PluginRegistry:
         for plugin in self._plugins.values():
             handler = getattr(plugin, hook, None)
             if handler is None or not callable(handler):
-                raise AttributeError(
-                    f"Plugin '{plugin.name}' does not implement hook '{hook}'."
-                )
+                raise AttributeError(f"Plugin '{plugin.name}' does not implement hook '{hook}'.")
             handler(*args, **kwargs)
+
+
+def build_default_registry(cfg: AegisConfig) -> PluginRegistry:
+    """Create a PluginRegistry populated with the default Aegis lifecycle plugins."""
+    from aegis_qa.engine.reporting import JsonSummaryPlugin
+
+    registry = PluginRegistry()
+    registry.register(JsonSummaryPlugin(output_path=Path(cfg.reporting.json_summary_path)))
+    return registry

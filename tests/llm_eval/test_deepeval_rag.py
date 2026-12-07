@@ -7,8 +7,10 @@ from typing import Any
 import pytest
 from deepeval import assert_test
 from deepeval.metrics import AnswerRelevancyMetric, FaithfulnessMetric
+from deepeval.models import DeepEvalBaseLLM
 from deepeval.test_case import LLMTestCase
 
+from aegis_qa.config import AegisConfig
 from aegis_qa.llm.local_judge import DeterministicDeepEvalJudge, get_deepeval_model
 from sut.rag_engine import ChatRequest, RagEngine
 
@@ -18,7 +20,8 @@ pytestmark = pytest.mark.llm_eval
 def test_deepeval_golden_rag_cases_pass_faithfulness_and_relevancy(
     rag_engine: RagEngine,
     golden_rag_cases: list[dict[str, Any]],
-    deepeval_judge: DeterministicDeepEvalJudge,
+    deepeval_judge: DeepEvalBaseLLM | str,
+    aegis_config: AegisConfig,
 ) -> None:
     assert len(golden_rag_cases) >= 6
 
@@ -37,12 +40,12 @@ def test_deepeval_golden_rag_cases_pass_faithfulness_and_relevancy(
         )
 
         faithfulness = FaithfulnessMetric(
-            threshold=0.75,
+            threshold=aegis_config.llm.faithfulness_threshold,
             model=deepeval_judge,
             async_mode=False,
         )
         relevancy = AnswerRelevancyMetric(
-            threshold=0.70,
+            threshold=aegis_config.llm.relevancy_threshold,
             model=deepeval_judge,
             async_mode=False,
         )
@@ -51,7 +54,8 @@ def test_deepeval_golden_rag_cases_pass_faithfulness_and_relevancy(
 
 def test_deepeval_detects_hallucinated_response(
     rag_engine: RagEngine,
-    deepeval_judge: DeterministicDeepEvalJudge,
+    deepeval_judge: DeepEvalBaseLLM | str,
+    aegis_config: AegisConfig,
 ) -> None:
     query = "What uptime SLA and hosting regions does Aegis Cloud offer?"
     response = rag_engine.chat(
@@ -62,15 +66,20 @@ def test_deepeval_detects_hallucinated_response(
         actual_output=response.answer,
         retrieval_context=[chunk.content for chunk in response.contexts],
     )
-    faithfulness = FaithfulnessMetric(threshold=0.75, model=deepeval_judge, async_mode=False)
+    faithfulness = FaithfulnessMetric(
+        threshold=aegis_config.llm.faithfulness_threshold,
+        model=deepeval_judge,
+        async_mode=False,
+    )
     score = faithfulness.measure(test_case, _show_indicator=False)
 
-    assert score < 0.75
+    assert score < aegis_config.llm.faithfulness_threshold
     assert faithfulness.is_successful() is False
 
 
 def test_deepeval_detects_off_topic_irrelevant_response(
-    deepeval_judge: DeterministicDeepEvalJudge,
+    deepeval_judge: DeepEvalBaseLLM | str,
+    aegis_config: AegisConfig,
 ) -> None:
     test_case = LLMTestCase(
         input="What TLS version is required by the Enterprise Security Policy?",
@@ -80,10 +89,14 @@ def test_deepeval_detects_off_topic_irrelevant_response(
             "must use TLS 1.3 minimum."
         ],
     )
-    relevancy = AnswerRelevancyMetric(threshold=0.70, model=deepeval_judge, async_mode=False)
+    relevancy = AnswerRelevancyMetric(
+        threshold=aegis_config.llm.relevancy_threshold,
+        model=deepeval_judge,
+        async_mode=False,
+    )
     score = relevancy.measure(test_case, _show_indicator=False)
 
-    assert score == 0.0
+    assert score < aegis_config.llm.relevancy_threshold
     assert relevancy.is_successful() is False
 
 

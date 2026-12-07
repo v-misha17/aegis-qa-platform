@@ -17,8 +17,10 @@ import typer
 
 from aegis_qa import __version__
 from aegis_qa.config import load_config
-from aegis_qa.engine.reporting import generate_json_summary
+from aegis_qa.engine.logging import configure_logging
+from aegis_qa.engine.reporting import generate_json_summary, render_executive_dashboard
 from aegis_qa.plugins.base import RunSummary, TestRecord
+from aegis_qa.plugins.registry import build_default_registry
 
 app = typer.Typer(
     name="aegis",
@@ -158,13 +160,19 @@ def run(
         raise typer.BadParameter(f"Invalid suite '{suite}'. Expected one of: {choices}")
 
     cfg = load_config(profile=profile)
+    logger = configure_logging(json_output=True, log_level=cfg.execution.log_level)
     effective_workers = workers or cfg.execution.workers
     test_path, marker = SUITE_MAP[suite]
 
+    artifacts_dir = Path(cfg.reporting.artifacts_dir)
     allure_dir = Path(cfg.reporting.allure_results_dir)
     html_path = Path(cfg.reporting.html_report_path)
     summary_path = Path(cfg.reporting.json_summary_path)
+    worker_records_dir = artifacts_dir / ".worker_records"
 
+    shutil.rmtree(allure_dir, ignore_errors=True)
+    shutil.rmtree(worker_records_dir, ignore_errors=True)
+    summary_path.unlink(missing_ok=True)
     allure_dir.mkdir(parents=True, exist_ok=True)
     html_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -180,8 +188,6 @@ def run(
             "pytest",
             test_path,
             f"--alluredir={allure_dir}",
-            f"--html={html_path}",
-            "--self-contained-html",
             "-n",
             effective_workers,
             f"--junitxml={junit_path}",
@@ -189,21 +195,55 @@ def run(
         if marker is not None:
             cmd.extend(["-m", marker])
 
+        logger.info(
+            "aegis_run_started",
+            suite=suite,
+            profile=cfg.profile,
+            workers=effective_workers,
+        )
         start = time.monotonic()
         proc = subprocess.run(cmd, env=env, check=False)
         elapsed = time.monotonic() - start
 
-        records = _parse_junit_xml(junit_path)
-        summary = generate_json_summary(
-            records=records,
-            output_path=summary_path,
-            profile=cfg.profile,
-            duration_s=elapsed,
-        )
+        if summary_path.is_file():
+            summary = RunSummary.model_validate_json(summary_path.read_text(encoding="utf-8"))
+        else:
+            records = _parse_junit_xml(junit_path)
+            registry = build_default_registry(cfg)
+            registry.emit("on_session_start", cfg)
+            for rec in records:
+                registry.emit("on_test_result", rec)
+            summary = generate_json_summary(
+                records=records,
+                output_path=summary_path,
+                profile=cfg.profile,
+                duration_s=elapsed,
+            )
+            registry.emit("on_session_end", summary)
 
+    promptfoo_path = artifacts_dir / "promptfoo-results.json"
+    langsmith_path = artifacts_dir / "langsmith_traces.json"
+    render_executive_dashboard(
+        summary=summary,
+        output_path=html_path,
+        promptfoo_path=promptfoo_path,
+        langsmith_path=langsmith_path,
+    )
+
+    logger.info(
+        "aegis_run_finished",
+        profile=summary.profile,
+        total=summary.total,
+        passed=summary.passed,
+        failed=summary.failed,
+        skipped=summary.skipped,
+        duration_s=summary.duration_s,
+        returncode=proc.returncode,
+    )
     typer.echo(
         f"Summary [{summary.profile}]: {summary.passed}/{summary.total} passed "
-        f"({summary.pass_rate * 100:.1f}%) in {summary.duration_s:.2f}s -> {summary_path}"
+        f"({summary.pass_rate * 100:.1f}%) in {summary.duration_s:.2f}s -> "
+        f"{summary_path} | {html_path}"
     )
     raise typer.Exit(code=proc.returncode)
 
@@ -217,6 +257,13 @@ def report(
             help="Path to the JSON run summary file.",
         ),
     ] = Path("artifacts/summary.json"),
+    html: Annotated[
+        bool,
+        typer.Option(
+            "--html",
+            help="Render the executive HTML dashboard to the configured html_report_path.",
+        ),
+    ] = False,
 ) -> None:
     """Display a formatted summary from an Aegis JSON report."""
     if not path.is_file():
@@ -240,6 +287,21 @@ def report(
         for record in failures:
             detail = f" — {record.error_message}" if record.error_message else ""
             typer.echo(f"    - {record.nodeid}{detail}")
+
+    if html:
+        try:
+            cfg = load_config(profile=summary.profile)
+        except FileNotFoundError:
+            cfg = load_config()
+        artifacts_dir = Path(cfg.reporting.artifacts_dir)
+        html_path = Path(cfg.reporting.html_report_path)
+        render_executive_dashboard(
+            summary=summary,
+            output_path=html_path,
+            promptfoo_path=artifacts_dir / "promptfoo-results.json",
+            langsmith_path=artifacts_dir / "langsmith_traces.json",
+        )
+        typer.echo(f"  HTML Report : {html_path}")
 
 
 @app.command()

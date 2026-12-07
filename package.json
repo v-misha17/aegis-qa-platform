@@ -4,8 +4,8 @@
   "private": true,
   "description": "Node.js toolchain dependencies for Newman API collections, promptfoo LLM evals, and axe-core accessibility audits",
   "scripts": {
-    "test:api:newman": "newman run postman/aegis_api.collection.json -e postman/local.environment.json",
-    "test:evals:promptfoo": "promptfoo eval -c evals/promptfoo/promptfooconfig.yaml --output artifacts/promptfoo-results.json --no-cache --no-write"
+    "test:api:newman": "NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost newman run postman/aegis_api.collection.json -e postman/local.environment.json",
+    "test:evals:promptfoo": "PROMPTFOO_PYTHON=.venv/bin/python PROMPTFOO_DISABLE_TELEMETRY=1 PROMPTFOO_DISABLE_UPDATE=1 promptfoo eval -c evals/promptfoo/promptfooconfig.yaml --output artifacts/promptfoo-results.json --no-cache --no-write"
   },
   "devDependencies": {
     "axe-core": "^4.10.2",

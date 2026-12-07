@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Literal
 
 from appium.webdriver.webdriver import WebDriver
 from appium.webdriver.webelement import WebElement
 from selenium.common.exceptions import NoSuchElementException, StaleElementReferenceException
+from selenium.webdriver.common.action_chains import ActionChains
+from selenium.webdriver.common.actions import interaction
+from selenium.webdriver.common.actions.pointer_input import PointerInput
 from selenium.webdriver.support.ui import WebDriverWait
 
 from aegis_qa.engine.retry import WaitEngine
+from aegis_qa.mobile.driver_factory import PlatformSlug
 
-PlatformSlug = Literal["android", "ios"]
 LocatorMap = dict[PlatformSlug, tuple[str, str]]
 
 
@@ -64,13 +69,83 @@ class MobileBasePage:
         """Return the visible text of the located element."""
         return self.find(locators).text
 
+    @contextmanager
+    def _temporary_implicit_wait(self, seconds: float = 0.0) -> Iterator[None]:
+        """Temporarily override driver implicit wait for fast state probes."""
+        prev_implicit: float | None = None
+        try:
+            prev_implicit = float(self.driver.timeouts.implicit_wait)
+        except Exception:
+            prev_implicit = None
+
+        changed = prev_implicit is not None and abs(prev_implicit - seconds) > 1e-6
+        if changed:
+            self.driver.implicitly_wait(seconds)
+        try:
+            yield
+        finally:
+            if changed and prev_implicit is not None:
+                self.driver.implicitly_wait(prev_implicit)
+
     def is_displayed(self, locators: LocatorMap) -> bool:
         """Return True if the element exists and is currently displayed."""
         by, value = self.resolve_locator(locators)
-        try:
-            return bool(self.driver.find_element(by, value).is_displayed())
-        except (NoSuchElementException, StaleElementReferenceException):
-            return False
+        with self._temporary_implicit_wait(0.0):
+            try:
+                return bool(self.driver.find_element(by, value).is_displayed())
+            except (NoSuchElementException, StaleElementReferenceException):
+                return False
+
+    def get_attribute(self, locators: LocatorMap, name: str) -> str | None:
+        """Wait for an element and return the value of attribute `name`."""
+        return self.find(locators).get_attribute(name)
+
+    def wait_until_invisible(self, locators: LocatorMap, timeout_s: float = 5.0) -> bool:
+        """Poll until the element is absent or not displayed; return False on timeout."""
+        with self._temporary_implicit_wait(0.0):
+            try:
+                return bool(
+                    self.wait_engine.until(
+                        lambda: not self.is_displayed(locators),
+                        timeout_s=timeout_s,
+                        poll_s=0.05,
+                        message=(
+                            "Timed out waiting for element to become invisible: "
+                            f"{self.resolve_locator(locators)!r}"
+                        ),
+                    )
+                )
+            except TimeoutError:
+                return False
+
+    def swipe_up(self, duration_ms: int = 300) -> None:
+        """Perform a vertical touch swipe-up gesture via W3C ActionChains."""
+        if duration_ms < 0:
+            raise ValueError("duration_ms must be non-negative.")
+        rect = self.driver.get_window_rect()
+        width = int(rect["width"])
+        height = int(rect["height"])
+        center_x = width // 2
+        start_y = int(height * 0.8)
+        end_y = int(height * 0.2)
+
+        finger = PointerInput(interaction.POINTER_TOUCH, "finger")
+        actions = ActionChains(self.driver, duration=duration_ms, devices=[finger])
+        finger.create_pointer_move(origin="viewport", duration=0, x=center_x, y=start_y)
+        actions.w3c_actions.pointer_action.pointer_down()
+        actions.w3c_actions.pointer_action.move_to_location(center_x, end_y)
+        actions.w3c_actions.pointer_action.pointer_up()
+        actions.perform()
+
+    def get_orientation(self) -> str:
+        """Return the active device orientation (`PORTRAIT` or `LANDSCAPE`)."""
+        return str(self.driver.orientation).upper()
+
+    def set_orientation(self, orientation: Literal["PORTRAIT", "LANDSCAPE"]) -> None:
+        """Set the device orientation to `PORTRAIT` or `LANDSCAPE`."""
+        if orientation not in ("PORTRAIT", "LANDSCAPE"):
+            raise ValueError(f"Unsupported orientation: {orientation!r}")
+        self.driver.orientation = orientation
 
     def wait_for_non_empty_text(self, locators: LocatorMap, timeout_s: float | None = None) -> str:
         """Poll with `WaitEngine` until the target element exposes non-empty text."""
