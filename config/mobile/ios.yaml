@@ -1,0 +1,8 @@
+platform_name: "iOS"
+automation_name: "XCUITest"
+device_name: "iPhone 16"
+platform_version: "18.0"
+app_package_or_bundle: "com.aegis.assistant"
+server_url: "http://127.0.0.1:4723"
+no_reset: true
+new_command_timeout: 60

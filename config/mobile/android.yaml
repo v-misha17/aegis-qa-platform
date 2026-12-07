@@ -1,0 +1,8 @@
+platform_name: "Android"
+automation_name: "UiAutomator2"
+device_name: "Pixel_8_API_34"
+platform_version: "14.0"
+app_package_or_bundle: "com.aegis.assistant"
+server_url: "http://127.0.0.1:4723"
+no_reset: true
+new_command_timeout: 60
