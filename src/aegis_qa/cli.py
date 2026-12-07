@@ -243,7 +243,13 @@ def report(
 
 
 @app.command()
-def doctor() -> None:
+def doctor(
+    strict: bool = typer.Option(
+        False,
+        "--strict",
+        help="Fail if optional external binaries (Playwright Chromium, Node.js) are missing.",
+    ),
+) -> None:
     """Validate configuration profiles, Python packages, Playwright, and Node toolchain."""
     all_ok = True
     typer.echo("Aegis QA Platform — Environment Doctor")
@@ -274,14 +280,18 @@ def doctor() -> None:
     if pw_ok:
         typer.echo(f"  [OK] playwright chromium: {pw_detail}")
     else:
-        all_ok = False
-        typer.echo(f"  [FAIL] playwright chromium: {pw_detail}")
+        status = "FAIL" if strict else "WARN"
+        if strict:
+            all_ok = False
+        typer.echo(f"  [{status}] playwright chromium: {pw_detail}")
 
     for binary in ("node", "npx"):
         bin_path = shutil.which(binary)
         if bin_path is None:
-            all_ok = False
-            typer.echo(f"  [FAIL] {binary}: not found in PATH")
+            status = "FAIL" if strict else "WARN"
+            if strict:
+                all_ok = False
+            typer.echo(f"  [{status}] {binary}: not found in PATH")
             continue
         ver_proc = subprocess.run(
             [bin_path, "--version"], capture_output=True, text=True, check=False
